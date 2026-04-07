@@ -1,0 +1,152 @@
+const { Client, GatewayIntentBits } = require("discord.js");
+const mongoose = require("mongoose");
+
+// ===== DATABASE =====
+mongoose.connect(process.env.MONGO)
+  .then(() => console.log("303 Bot DB connected"))
+  .catch(err => console.log(err));
+
+const raidSchema = new mongoose.Schema({
+  userId: String,
+  raids: { type: Number, default: 0 }
+});
+
+const Raid = mongoose.model("Raid", raidSchema);
+
+// ===== BOT =====
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent
+  ]
+});
+
+// ===== CONFIG =====
+const ATTENDANCE_CHANNEL = "attendance";
+
+const allowedRoles = [
+  "Emperor",
+  "Throned",
+  "Gladiators",
+  "Archangel",
+  "raid perms"
+];
+
+// ===== RANKS =====
+const ranks = [
+  { name: "grimwake", raids: 2 },
+  { name: "auraful", raids: 5 },
+  { name: "knightfall", raids: 10 },
+  { name: "stormvein", raids: 15 },
+  { name: "guardians", raids: 20 },
+  { name: "Triggerbot", raids: 25 },
+  { name: "falcons", raids: 30 }
+];
+
+// ===== GET RANK =====
+function getRank(raids) {
+  let current = null;
+
+  for (const r of ranks) {
+    if (raids >= r.raids) current = r;
+    else break;
+  }
+
+  return current;
+}
+
+// ===== MAIN COMMAND =====
+client.on("messageCreate", async (message) => {
+  if (message.author.bot) return;
+  if (message.content !== "!rankup") return;
+  if (message.channel.name !== ATTENDANCE_CHANNEL) return;
+
+  if (!message.member.roles.cache.some(r => allowedRoles.includes(r.name))) {
+    return message.reply("❌ no permission.");
+  }
+
+  if (!message.reference) {
+    return message.reply("Reply to attendance message.");
+  }
+
+  const ref = await message.channel.messages.fetch(message.reference.messageId);
+  const members = ref.mentions.members;
+
+  if (!members) return message.reply("No users found.");
+
+  let total = members.size;
+  let qualified = 0;
+  let failedList = [];
+
+  for (const member of members.values()) {
+
+    let data = await Raid.findOne({ userId: member.id });
+
+    if (!data) {
+      data = new Raid({ userId: member.id, raids: 0 });
+    }
+
+    // 🔥 ROLE SYNC (prevents downgrade)
+    for (const r of ranks) {
+      const roleCheck = message.guild.roles.cache.find(x => x.name === r.name);
+      if (roleCheck && member.roles.cache.has(roleCheck.id)) {
+        if (data.raids < r.raids) {
+          data.raids = r.raids;
+        }
+      }
+    }
+
+    // 🔥 AUTO +1 RAID
+    data.raids += 1;
+
+    await data.save();
+
+    const rank = getRank(data.raids);
+
+    if (!rank) {
+      failedList.push(member);
+      continue;
+    }
+
+    const role = message.guild.roles.cache.find(
+      r => r.name.toLowerCase() === rank.name.toLowerCase()
+    );
+
+    if (!role) {
+      failedList.push(member);
+      continue;
+    }
+
+    // REMOVE OLD ROLES
+    for (const r of ranks) {
+      const oldRole = message.guild.roles.cache.find(x => x.name === r.name);
+      if (oldRole && member.roles.cache.has(oldRole.id)) {
+        await member.roles.remove(oldRole);
+      }
+    }
+
+    // ADD NEW ROLE
+    await member.roles.add(role);
+    qualified++;
+  }
+
+  let failedText = failedList.length
+    ? failedList.map(m => `<@${m.id}>`).join(" ")
+    : "none";
+
+  message.reply(
+`🟢 **303 Bot**
+
+# 📊 RANKING COMPLETED:
+
+**Total:** ${total}
+**Qualified:** ${qualified}
+**No Change:** ${total - qualified}
+
+❌ **Failed:** ${failedText}
+`
+  );
+});
+
+client.login(process.env.TOKEN);
